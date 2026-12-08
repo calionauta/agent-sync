@@ -33,3 +33,6 @@ coverage.xml
 # Python project; node_modules was accidentally committed once because it was
 # never ignored, and any `npm install` here is captured again.
 node_modules/
+!.engram/
+.engram/*
+!.engram/config.json
