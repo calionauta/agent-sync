@@ -22,13 +22,17 @@ coverage:
 	open htmlcov/index.html
 
 # Lint code
+# ruff format is the single source of truth: it is what CI enforces
+# (.github/workflows/tests.yml). black was kept here as a second formatter and
+# disagreed with ruff on assert formatting, so `make lint` failed on a tree that
+# CI called clean.
 lint:
 	ruff check src/ tests/
-	black --check src/ tests/
+	ruff format --check src/ tests/
 
 # Format code
 format:
-	black src/ tests/
+	ruff format src/ tests/
 	ruff check --fix src/ tests/
 
 # Type checking (if using mypy)
@@ -77,7 +81,7 @@ help:
 	@echo "  test        - Run tests with coverage"
 	@echo "  coverage    - Run tests and open coverage report"
 	@echo "  lint        - Check code style"
-	@echo "  format      - Format code with black"
+	@echo "  format      - Format code with ruff"
 	@echo "  clean       - Remove build artifacts"
 	@echo "  build       - Build distribution packages"
 	@echo "  publish     - Upload to PyPI"
