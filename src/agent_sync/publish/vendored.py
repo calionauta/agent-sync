@@ -97,9 +97,10 @@ class LockEntry:
     commit: str
     path: str
     published_path: str
+    license: str = ""
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name,
             "url": self.url,
             "ref": self.ref,
@@ -107,6 +108,9 @@ class LockEntry:
             "path": self.path,
             "published_path": self.published_path,
         }
+        if self.license:
+            data["license"] = self.license
+        return data
 
 
 class VendorError(RuntimeError):
@@ -129,6 +133,7 @@ def read_lock(repo_root: Path) -> dict[str, LockEntry]:
             commit=entry["commit"],
             path=entry["path"],
             published_path=entry["published_path"],
+            license=entry.get("license", ""),
         )
         entries[lock_entry.name] = lock_entry
     return entries
@@ -229,6 +234,84 @@ def _copy_skill(skill_dir: Path, dest: Path) -> None:
     shutil.copytree(skill_dir, dest, ignore=_ignore)
 
 
+_LICENSE_NAMES = (
+    "LICENSE",
+    "LICENSE.md",
+    "LICENSE.txt",
+    "LICENCE",
+    "COPYING",
+    "COPYING.txt",
+    "NOTICE",
+)
+
+
+def _find_license(checkout: Path, skill_dir: Path | None = None) -> str:
+    """Return the upstream license text, or "".
+
+    Looked up at the repository root first (where MIT/Apache notices normally
+    live), then inside the skill directory itself for repos that scope the
+    license to a package subtree.
+    """
+    roots = [checkout]
+    if skill_dir is not None and skill_dir != checkout:
+        roots.append(skill_dir)
+
+    for root in roots:
+        for candidate in _LICENSE_NAMES:
+            path = root / candidate
+            if path.is_file():
+                return path.read_text(errors="replace")
+    return ""
+
+
+def _write_license(dest: Path, source: VendorSource, commit: str, text: str) -> bool:
+    """Write LICENSE.upstream into the copied skill dir. Returns True if written."""
+    if not text.strip():
+        return False
+    header = (
+        f"Vendored from {source.url} at ref {source.ref} (commit {commit}).\n"
+        f"Upstream path: {source.path or source.name}\n\n"
+    )
+    (dest / "LICENSE.upstream").write_text(header + text)
+    return True
+
+
+# Ordered most-specific-first: AGPL/LGPL texts also contain "GNU GENERAL
+# PUBLIC LICENSE", and a bare "GPL" answer for an AGPL file is worse than no
+# answer. Headers are matched against the first lines, not the whole file.
+_LICENSE_HEADERS = (
+    ("AGPL-3.0", "gnu affero general public license"),
+    ("LGPL-3.0", "gnu lesser general public license"),
+    ("GPL-3.0", "gnu general public license"),
+    ("Apache-2.0", "apache license"),
+    ("BSD-3-Clause", "bsd 3-clause"),
+    ("BSD-2-Clause", "bsd 2-clause"),
+    ("ISC", "isc license"),
+    ("MPL-2.0", "mozilla public license"),
+    ("Unlicense", "this is free and unencumbered software"),
+)
+
+
+def _describe_license(text: str) -> str:
+    """Best-effort SPDX sniff for the lock file. Empty when unknown.
+
+    Only the header is inspected: a license name quoted further down (a
+    dependency list, a "this product includes" notice) is not the file's own
+    license and must not be reported as one.
+    """
+    head = " ".join(text[:600].lower().split())
+    if not head:
+        return ""
+    for spdx, needle in _LICENSE_HEADERS:
+        if needle in head:
+            return spdx
+    if "mit license" in head or (
+        "permission is hereby granted, free of charge" in head and "without restriction" in head
+    ):
+        return "MIT"
+    return ""
+
+
 def materialize(
     sources: list[VendorSource],
     publish_dir: Path,
@@ -262,6 +345,10 @@ def materialize(
                 if dest.exists():
                     shutil.rmtree(dest)
                 _copy_skill(skill_dir, dest)
+                # MIT/Apache both require the notice to travel with the copy,
+                # and upstream keeps it at the repo root, outside skill_dir.
+                license_text = _find_license(checkout, skill_dir)
+                _write_license(dest, source, commit, license_text)
                 entries.append(
                     LockEntry(
                         name=source.name,
@@ -270,6 +357,7 @@ def materialize(
                         commit=commit,
                         path=str(skill_dir.relative_to(checkout)),
                         published_path=f"skills/local/{source.name}",
+                        license=_describe_license(license_text),
                     )
                 )
             except VendorError as exc:

@@ -10,6 +10,8 @@ from agent_sync.publish.vendored import (
     LockEntry,
     VendorError,
     VendorSource,
+    _describe_license,
+    _find_license,
     find_skill_dir,
     materialize,
     read_lock,
@@ -33,6 +35,9 @@ def _make_upstream(root: Path, version: str = "1.0.0") -> Path:
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(f'---\nname: demo\nversion: "{version}"\n---\nbody\n')
     (skill / ".gitignore").write_text("ignored\n")
+    (repo / "LICENSE").write_text(
+        "MIT License\n\nPermission is hereby granted, free of charge...\n"
+    )
     (skill / "__pycache__").mkdir()
     (skill / "__pycache__" / "x.pyc").write_text("junk")
     _git("init", "-q", cwd=repo)
@@ -109,6 +114,23 @@ class TestMaterialize:
         assert not (published / ".git").exists()
         assert not (published / "__pycache__").exists()
         assert not (published / ".gitignore").exists()
+
+    def test_copies_upstream_license_notice(self, tmp_path):
+        """MIT/Apache require the notice to ship with the copy."""
+        upstream = _make_upstream(tmp_path)
+        out = tmp_path / "publish"
+        out.mkdir()
+        entries = materialize(
+            [VendorSource(name="demo", url=str(upstream), ref="v1.0.0", path="skills/demo")],
+            out,
+        )
+        published = out / "skills" / "local" / "demo"
+        notice = (published / "LICENSE.upstream").read_text()
+        assert "Permission is hereby granted" in notice
+        assert "commit " in notice
+        assert entries[0].license == "MIT"
+        write_lock(out, entries)
+        assert read_lock(out)["demo"].license == "MIT"
 
     def test_unknown_ref_publishes_nothing(self, tmp_path):
         """A wrong pin must fail loudly, never fall back to a stale copy."""
@@ -234,3 +256,54 @@ class TestLockFile:
 
     def test_missing_lock_reads_empty(self, tmp_path):
         assert read_lock(tmp_path) == {}
+
+
+class TestDescribeLicense:
+    """SPDX sniff used to fill `license:` in vendor.lock.yaml."""
+
+    def test_mit(self):
+        text = "MIT License\n\nPermission is hereby granted, free of charge..."
+        assert _describe_license(text) == "MIT"
+
+    def test_apache(self):
+        text = "                                 Apache License\nVersion 2.0, January 2004"
+        assert _describe_license(text) == "Apache-2.0"
+
+    def test_agpl_is_not_reported_as_gpl(self):
+        # The AGPL text embeds "GNU GENERAL PUBLIC LICENSE"; answering "GPL"
+        # for an AGPL file would be worse than answering nothing.
+        assert _describe_license("GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3") == "AGPL-3.0"
+
+    def test_lgpl_is_not_reported_as_gpl(self):
+        assert _describe_license("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3") == "LGPL-3.0"
+
+    def test_bsd_variants_are_distinguished(self):
+        assert _describe_license("BSD 3-Clause License\n\nRedistribution...") == "BSD-3-Clause"
+        assert _describe_license("BSD 2-Clause License\n\nRedistribution...") == "BSD-2-Clause"
+
+    def test_license_named_far_down_the_body_is_ignored(self):
+        text = "Some custom terms of use.\n\n" + "x" * 700 + "\nlicensed under the MIT License."
+        assert _describe_license(text) == ""
+
+    def test_empty_and_unknown_return_empty_string(self):
+        assert _describe_license("") == ""
+        assert _describe_license("All rights reserved. Redistribution prohibited.") == ""
+
+
+class TestFindLicense:
+    def test_package_level_license_is_found(self, tmp_path):
+        """Some repos scope the license to the package, not the repo root."""
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "LICENSE").write_text("MIT License")
+        assert _find_license(tmp_path, pkg) == "MIT License"
+
+    def test_root_license_wins_over_package_level(self, tmp_path):
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (tmp_path / "LICENSE").write_text("root")
+        (pkg / "LICENSE").write_text("package")
+        assert _find_license(tmp_path, pkg) == "root"
+
+    def test_missing_license_returns_empty(self, tmp_path):
+        assert _find_license(tmp_path, tmp_path / "nope") == ""
